@@ -1467,18 +1467,20 @@ func (ex *Exchange) ReadResponse(ctx context.Context) (statusCode int, headers [
 		}
 		firstRead = false
 
-		parts := strings.SplitN(line, " ", 3)
-		if len(parts) < 2 {
+		version, rest, found := strings.Cut(line, " ")
+		if !found {
 			return 0, nil, fmt.Errorf("%w: %q", ErrInvalidStatusLine, line)
 		}
-		minor, vok := parseHTTP1Version(parts[0])
+		minor, vok := parseHTTP1Version(version)
 		if !vok {
 			return 0, nil, fmt.Errorf("%w: %q", ErrInvalidStatusLine, line)
 		}
 		respMinor = minor
-		code, cok := parseStatusCode(parts[1])
+		// Accept a missing reason phrase, including a line ending at the code.
+		digits, _, _ := strings.Cut(rest, " ")
+		code, cok := parseStatusCode(digits)
 		if !cok {
-			return 0, nil, fmt.Errorf("%w: bad status code %q", ErrInvalidStatusLine, truncateForError(parts[1]))
+			return 0, nil, fmt.Errorf("%w: bad status code %q", ErrInvalidStatusLine, truncateForError(digits))
 		}
 
 		// A 101 is not an interim status to drain. See ErrUnsolicitedUpgrade:
@@ -2152,7 +2154,7 @@ func (ex *Exchange) commitHeaderLine(line string, have bool, out *[]header.Field
 	// makes validToken below reject the line, which is the outcome that cannot
 	// disagree with anyone. (A LEADING space cannot reach here: consumeHeaders
 	// has already routed such a line to the obs-fold branch.)
-	name := asciiLowerHeaderName(line[:colon])
+	name := line[:colon]
 	// OWS is SP / HTAB (RFC 9110 §5.6.3). strings.TrimSpace is Unicode-aware
 	// and also ate VT, FF and NEL, so "Content-Length: 5\v" — which §2.2
 	// requires be parsed as octets, not characters — became a valid 5 here and
@@ -2174,8 +2176,12 @@ func (ex *Exchange) commitHeaderLine(line string, have bool, out *[]header.Field
 	if !validToken(name) || !validFieldValue([]byte(value)) {
 		ex.condemn()
 		return fmt.Errorf("http1: response header %q has an invalid name or a value "+
-			"containing CR, LF or NUL: %w", truncateForError(name), ErrInvalidHeaderBlock)
+			"containing CR, LF or NUL: %w", truncateForError(asciiLowerHeaderName(name)), ErrInvalidHeaderBlock)
 	}
+
+	// Match the wire spelling directly. Only the returned field needs a
+	// lowercase copy, which we write into its own buffer below.
+	rawName := []byte(name)
 
 	// Connection is hop-by-hop and scoped to the CONNECTION, not to the message
 	// carrying it (RFC 9110 §7.6.1), and "close" means the sender will close
@@ -2187,7 +2193,7 @@ func (ex *Exchange) commitHeaderLine(line string, have bool, out *[]header.Field
 	// wire and discarded, and the socket went back to the pool. Not a desync —
 	// the 1xx is fully drained — but the next request went out on a connection
 	// the server had said it was closing, racing the FIN.
-	if name == "connection" {
+	if asciiEqualFold(rawName, "connection") {
 		if hasConnectionOption(value, "close") {
 			ex.condemn()
 		} else if hasConnectionOption(value, "keep-alive") && !ex.condemned {
@@ -2196,11 +2202,11 @@ func (ex *Exchange) commitHeaderLine(line string, have bool, out *[]header.Field
 	}
 
 	if parseBody {
-		switch name {
-		case "content-length":
+		switch {
+		case asciiEqualFold(rawName, "content-length"):
 			ex.respCL = true
 			ex.noteContentLength(value)
-		case "transfer-encoding":
+		case asciiEqualFold(rawName, "transfer-encoding"):
 			ex.respTE = true
 			// RFC 9112 §6.1: the field value is an ordered, comma-separated
 			// list of transfer-coding (element grammar in RFC 9110 §10.1.4).
@@ -2306,7 +2312,7 @@ func (ex *Exchange) commitHeaderLine(line string, have bool, out *[]header.Field
 		// like conn's HeaderBlock to hand a pooled one out behind. That is a
 		// separate question from this one.
 		buf := make([]byte, 0, len(name)+len(value))
-		buf = append(buf, name...)
+		buf = appendASCIILower(buf, rawName)
 		buf = append(buf, value...)
 		*out = append(*out, header.Field{
 			Name:  buf[:len(name):len(name)],

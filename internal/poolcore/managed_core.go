@@ -24,6 +24,8 @@ package poolcore
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,10 +76,11 @@ type CoreSubPool[P SubPoolBackend[MC], MC any] struct {
 // caller and R the release closure's shape (func() for H2/H3, func(keepAlive bool)
 // for H1, whose checkout is exclusive).
 type ManagedCore[P SubPoolBackend[MC], MC any, C any, R any] struct {
-	resolver  Resolver
-	selector  Selector
-	drainMode DrainMode
-	poolOpts  PoolOptions
+	resolver   Resolver
+	selector   Selector
+	roundRobin bool
+	drainMode  DrainMode
+	poolOpts   PoolOptions
 
 	obs pool.Observer
 	rec pool.Recorder
@@ -88,7 +91,7 @@ type ManagedCore[P SubPoolBackend[MC], MC any, C any, R any] struct {
 	mkRelease func(P, MC) R
 
 	Mu       sync.RWMutex
-	addrs    []Address
+	addrs    []Address                      // Owned by the core. Replace on update, never edit after publication.
 	SubPools map[string]*CoreSubPool[P, MC] // keyed by Address.String()
 
 	closeOnce    sync.Once
@@ -109,6 +112,30 @@ func (mp *ManagedCore[P, MC, C, R]) SnapshotActive() []Address {
 		out = append(out, a)
 	}
 	return out
+}
+
+// RoundRobin only reads its input. The active set excludes draining addresses
+// by construction, and GetOrCreateSubPool checks again after the pick.
+func (mp *ManagedCore[P, MC, C, R]) pickCandidates(tried map[string]struct{}) []Address {
+	if mp.roundRobin && len(tried) == 0 {
+		mp.Mu.RLock()
+		set := mp.addrs
+		mp.Mu.RUnlock()
+		return set
+	}
+
+	// Custom selectors and retry filtering may write to the slice.
+	set := mp.SnapshotActive()
+	if len(tried) == 0 {
+		return set
+	}
+	pruned := set[:0]
+	for _, a := range set {
+		if _, ok := tried[a.String()]; !ok {
+			pruned = append(pruned, a)
+		}
+	}
+	return pruned
 }
 
 // GetOrCreateSubPool returns the sub-pool for addr, creating it lazily under the
@@ -164,16 +191,7 @@ func (mp *ManagedCore[P, MC, C, R]) Acquire(ctx context.Context) (C, R, Address,
 	// result exists, and a pool that times out under load is exactly the case
 	// worth attributing.
 	for {
-		set := mp.SnapshotActive()
-		if len(tried) > 0 {
-			pruned := set[:0]
-			for _, a := range set {
-				if _, ok := tried[a.String()]; !ok {
-					pruned = append(pruned, a)
-				}
-			}
-			set = pruned
-		}
+		set := mp.pickCandidates(tried)
 		if len(set) == 0 {
 			if lastErr != nil {
 				return zeroC, zeroR, lastAddr, lastErr
@@ -330,7 +348,7 @@ func (mp *ManagedCore[P, MC, C, R]) applySet(next []Address) {
 			toDrain = append(toDrain, s)
 		}
 	}
-	mp.addrs = append(mp.addrs[:0:0], next...)
+	mp.addrs = slices.Clone(next)
 	total := len(next)
 	mp.Mu.Unlock()
 
@@ -508,18 +526,21 @@ func NewCore[P SubPoolBackend[MC], MC any, C any, R any](cfg CoreConfig[P, MC, C
 	if cfg.Rec == nil {
 		cfg.Rec = pool.NopRecorder{}
 	}
+	// The built-in type is private to pool. Match it exactly so a wrapper
+	// that overrides Pick still receives a private copy.
 	mp := &ManagedCore[P, MC, C, R]{
-		resolver:  cfg.Resolver,
-		selector:  cfg.Selector,
-		drainMode: cfg.DrainMode,
-		poolOpts:  cfg.PoolOpts,
-		obs:       cfg.Obs,
-		rec:       cfg.Rec,
-		newSub:    cfg.NewSub,
-		connOf:    cfg.ConnOf,
-		mkRelease: cfg.MkRelease,
-		SubPools:  make(map[string]*CoreSubPool[P, MC]),
-		closed:    make(chan struct{}),
+		resolver:   cfg.Resolver,
+		selector:   cfg.Selector,
+		roundRobin: reflect.TypeOf(cfg.Selector) == reflect.TypeOf(RoundRobin()),
+		drainMode:  cfg.DrainMode,
+		poolOpts:   cfg.PoolOpts,
+		obs:        cfg.Obs,
+		rec:        cfg.Rec,
+		newSub:     cfg.NewSub,
+		connOf:     cfg.ConnOf,
+		mkRelease:  cfg.MkRelease,
+		SubPools:   make(map[string]*CoreSubPool[P, MC]),
+		closed:     make(chan struct{}),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -527,7 +548,7 @@ func NewCore[P SubPoolBackend[MC], MC any, C any, R any](cfg CoreConfig[P, MC, C
 	if err != nil && len(addrs) == 0 {
 		return nil, err
 	}
-	mp.addrs = addrs
+	mp.addrs = slices.Clone(addrs)
 	return mp, nil
 }
 

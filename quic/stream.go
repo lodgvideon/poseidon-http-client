@@ -3,6 +3,8 @@ package quic
 import (
 	"context"
 	"errors"
+	"math/bits"
+	"slices"
 	"time"
 )
 
@@ -223,6 +225,11 @@ func (s *Stream) ResetCode() uint64 {
 // inbound frames; the caller's *Stream and its buffered data are unaffected, and
 // a late retransmit for the id is ignored as a stream we never opened.
 func (c *Conn) maybeRetire(s *Stream) {
+	// A FIN fixes the final size even with gaps. Stop re-granting credit
+	// now (§13.3), but keep routing the missing bytes until they arrive.
+	if s.recv.fin || s.recvReset {
+		delete(c.grantedStreams, s.id)
+	}
 	sendDone := s.finSent || s.sendReset
 	recvDone := s.recvReset || s.recv.complete()
 	if sendDone && recvDone {
@@ -415,42 +422,68 @@ func (r *recvStream) insert(offset uint64, data []byte) {
 	r.bufferGap(offset, data)
 }
 
-// bufferGap stores [offset, offset+len(data)) among the out-of-order chunks,
-// merging it with any chunk it overlaps or abuts so pending stays sorted by
-// offset and non-overlapping — one chunk per gap, no byte buffered twice. A peer
-// that resends the same gapped frame, or overlapping gapped frames, therefore
-// cannot inflate pending past the receive-flow-control window: without this a
-// duplicate append (recvHighest does not advance, so flow control never rejects
-// it) grew the buffer without bound. Overlapping input yields to bytes already
-// held, which a conformant peer guarantees are identical (RFC 9000 §2.2). The
-// merge is a single ordered pass, replacing the previous append-then-resort
-// (O(n log n) per frame, quadratic against a peer sending many tiny gaps).
+func (c *streamChunk) end() uint64 { return c.offset + uint64(len(c.data)) }
+
+// bufferGap keeps pending sorted, with a gap between consecutive chunks.
+// Find all chunks that touch this frame before allocating any storage.
 func (r *recvStream) bufferGap(offset uint64, data []byte) {
-	lo, hi := offset, offset+uint64(len(data))
-	out := make([]streamChunk, 0, len(r.pending)+1)
-	placed := false
-	for _, c := range r.pending {
-		cLo, cHi := c.offset, c.offset+uint64(len(c.data))
-		if cHi < lo || cLo > hi { // disjoint from the (possibly grown) new interval
-			if cLo > hi && !placed { // first chunk beyond the new one: emit it in order
-				out = append(out, streamChunk{lo, append([]byte(nil), data...)})
-				placed = true
-			}
-			out = append(out, c)
-			continue
+	end := offset + uint64(len(data))
+	first := 0
+	for first < len(r.pending) && r.pending[first].end() < offset {
+		first++
+	}
+	after := first
+	for after < len(r.pending) && r.pending[after].offset <= end {
+		after++
+	}
+
+	switch {
+	case first == after:
+		chunk := streamChunk{offset: offset, data: slices.Clone(data)}
+		r.pending = slices.Insert(r.pending, first, chunk)
+	case after == first+1 && r.pending[first].offset <= offset:
+		// A duplicate costs nothing. A continuation appends just the new
+		// suffix to the chunk's own buffer, never to the incoming packet.
+		chunk := &r.pending[first]
+		if oldEnd := chunk.end(); oldEnd < end {
+			chunk.extend(data[oldEnd-offset:])
 		}
-		// Overlap or adjacency: fuse c into the new interval, keeping already-held
-		// bytes on any overlap.
-		nLo, nHi := min(lo, cLo), max(hi, cHi)
-		buf := make([]byte, nHi-nLo)
-		copy(buf[lo-nLo:], data)    // new bytes first
-		copy(buf[cLo-nLo:], c.data) // existing bytes win on overlap
-		lo, hi, data = nLo, nHi, buf
+	default:
+		merged := mergeGap(offset, data, r.pending[first:after])
+		r.pending = slices.Replace(r.pending, first, after, merged)
 	}
-	if !placed {
-		out = append(out, streamChunk{lo, append([]byte(nil), data...)})
+}
+
+// Grow by powers of two so a run of consecutive frames costs linear copying.
+// Both receive windows are powers of two, so even the last growth fits.
+func (c *streamChunk) extend(data []byte) {
+	size := len(c.data) + len(data)
+	if size > cap(c.data) {
+		buf := make([]byte, len(c.data), 1<<bits.Len(uint(size-1)))
+		copy(buf, c.data)
+		c.data = buf
 	}
-	r.pending = out
+	c.data = append(c.data, data...)
+}
+
+// mergeGap handles prepends and bridges. Copy each byte once, taking only
+// the missing spans from the packet. Buffered bytes win on overlap (§2.2).
+func mergeGap(offset uint64, data []byte, chunks []streamChunk) streamChunk {
+	lo := min(offset, chunks[0].offset)
+	hi := max(offset+uint64(len(data)), chunks[len(chunks)-1].end())
+	buf := make([]byte, 0, hi-lo)
+	next := lo
+	for _, chunk := range chunks {
+		if next < chunk.offset {
+			buf = append(buf, data[next-offset:chunk.offset-offset]...)
+		}
+		buf = append(buf, chunk.data...)
+		next = chunk.end()
+	}
+	if next < hi {
+		buf = append(buf, data[next-offset:]...)
+	}
+	return streamChunk{offset: lo, data: buf}
 }
 
 // absorb folds any buffered chunks that are now contiguous into data.
@@ -458,14 +491,13 @@ func (r *recvStream) absorb() {
 	for len(r.pending) > 0 {
 		c := r.pending[0]
 		have := r.base + uint64(len(r.data)) // absolute end of the contiguous prefix
-		if c.offset+uint64(len(c.data)) <= have {
-			r.pending = r.pending[1:] // duplicate
-			continue
-		}
 		if c.offset > have {
 			break // still a gap
 		}
-		r.data = append(r.data, c.data[have-c.offset:]...)
+		if c.end() > have {
+			r.data = append(r.data, c.data[have-c.offset:]...)
+		}
+		r.pending[0] = streamChunk{}
 		r.pending = r.pending[1:]
 	}
 }
