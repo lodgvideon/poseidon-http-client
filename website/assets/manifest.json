@@ -1,0 +1,14 @@
+{
+  "name": "{{ .Site.Title }}",
+  "short_name": "{{ .Site.Title }}",
+  "start_url": "{{ "./" | relURL }}",
+  "scope": "{{ "./" | relURL }}",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "{{ .Site.Params.BookLogo | relURL }}",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

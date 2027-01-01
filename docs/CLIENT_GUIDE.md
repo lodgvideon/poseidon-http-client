@@ -1,10 +1,11 @@
 # poseidon-http-client — Client Guide
 
-`poseidon-http-client` is a low-level, zero-allocation HTTP/2 client built for
-load generators that need a reusable request/response codec and fine-grained
-control over connections, streams, flow control, and pooling. The high-level
-API lives in package
-`github.com/lodgvideon/poseidon-http-client/client`; HTTP/2 wire types
+<a href="../README.md"><img align="right" src="assets/poseidon.png" width="22%" alt="Poseidon with a trident for HTTP/1.1, HTTP/2, and HTTP/3"></a>
+
+`poseidon-http-client` is a low-level Go client for HTTP/1.1, HTTP/2, and HTTP/3.
+Load generators can reuse response buffers and tune connection pools,
+stream limits, and flow-control windows. The high-level API lives in
+`github.com/lodgvideon/poseidon-http-client/client`. HTTP/2 wire types
 (`HeaderField`, `ErrCode`, `Priority`) come from `.../conn` and `.../frame`.
 This guide walks the public surface — construction, unary and streaming
 requests, resilience, pooling/service discovery, and observability — with

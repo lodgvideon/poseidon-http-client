@@ -1,5 +1,6 @@
 ---
 title: poseidon-http-client
+description: Un cliente en Go para pruebas de carga que implementa HTTP/1.1, HTTP/2 y HTTP/3 desde cero.
 type: docs
 ---
 

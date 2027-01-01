@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="https://lodgvideon.github.io/poseidon-http-client/">
+    <img src="docs/assets/poseidon.png" width="256" alt="Poseidon holding a trident with one prong each for HTTP/1.1, HTTP/2, and HTTP/3">
+  </a>
+</p>
+
 # poseidon-http-client
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/lodgvideon/poseidon-http-client.svg)](https://pkg.go.dev/github.com/lodgvideon/poseidon-http-client)

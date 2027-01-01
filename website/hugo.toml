@@ -38,6 +38,9 @@ enableGitInfo = false
 
 [params]
   BookTheme = "auto"
+  BookLogo = "poseidon.png"
+  BookFavicon = "favicon.png"
+  images = ["social-preview.png"]
   BookToC = true
   BookRepo = "https://github.com/lodgvideon/poseidon-http-client"
   BookEditPath = "edit/main/website"

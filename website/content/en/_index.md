@@ -1,5 +1,6 @@
 ---
 title: poseidon-http-client
+description: One Go client for HTTP/1.1, HTTP/2, and HTTP/3, built from scratch for load testing.
 type: docs
 ---
 
