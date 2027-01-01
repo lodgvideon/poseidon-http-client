@@ -1,0 +1,27 @@
+.book-menu .book-brand {
+  font-size: 1.125rem;
+}
+
+.book-menu .book-brand a {
+  flex-direction: column;
+  gap: .25rem;
+}
+
+.book-menu .book-brand img {
+  width: auto;
+  height: clamp(6rem, 26vh, 13rem);
+}
+
+/* Show the full logo once when the sidebar is hidden. */
+.book-kind-home .book-header .book-brand img {
+  display: none;
+}
+
+.book-kind-home .book-header::after {
+  content: "";
+  display: block;
+  width: 14rem;
+  height: 14rem;
+  margin: 1rem auto 0;
+  background: url("poseidon.png") center / contain no-repeat;
+}
