@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // prefixLen is the gRPC message prefix: 1 compressed-flag byte + a 4-byte
@@ -145,10 +146,34 @@ func (d *decoder) Push(chunk []byte) {
 	if len(chunk) == 0 {
 		return
 	}
-	d.endBorrow()
-	d.compact()
+	if d.borrowing {
+		// Make room for both copies before endBorrow moves the borrowed tail.
+		pending := d.buf[d.off:]
+		if n := len(pending) + len(chunk); n > cap(d.own) {
+			d.own = d.continuationBuffer(pending, n)
+		}
+		d.endBorrow()
+	} else {
+		d.compact()
+	}
 	d.own = append(d.own, chunk...)
 	d.buf = d.own
+}
+
+// Only a valid prefix with at least half the declared size already received
+// can justify reserving bytes ahead of the next DATA. Next validates the wire.
+func (d *decoder) continuationBuffer(pending []byte, received int) []byte {
+	if received < maxPooledStreamBuf+prefixLen && len(pending) >= prefixLen && pending[0] == 0 {
+		limit := min(d.limit(), maxPooledStreamBuf, 2*received)
+		n := binary.BigEndian.Uint32(pending[1:prefixLen])
+		if n <= uint32(limit) && prefixLen+int(n) > received {
+			buf := slices.Grow([]byte(nil), prefixLen+int(n))
+			return buf[:0:min(cap(buf), limit+prefixLen)]
+		}
+	}
+	// Received bytes can span multiple messages. Grow for the actual batch
+	// and reuse any spare capacity in its size class on the next call.
+	return slices.Grow([]byte(nil), received)
 }
 
 // limit returns the effective maximum message size.
@@ -165,7 +190,7 @@ func (d *decoder) limit() int {
 // than in its caller's call order, because a caller that pushes twice without
 // draining would otherwise have no bound at all.
 func (d *decoder) overLimit() bool {
-	return d.Pending() > d.limit()+prefixLen
+	return d.Pending()-prefixLen > d.limit()
 }
 
 // compact slides undelivered bytes to the front once the consumed prefix has
@@ -210,7 +235,7 @@ func (d *decoder) Next() (msg []byte, ok bool, err error) {
 		return nil, false, nil
 	}
 	d.off += prefixLen + int(n)
-	return avail[prefixLen : prefixLen+n], true, nil
+	return avail[prefixLen : prefixLen+int(n)], true, nil
 }
 
 // Pending reports the number of buffered bytes that do not yet form a complete

@@ -480,6 +480,7 @@ func (p *Pool) HandleDialDone(rs *RunState, dr DialResult) {
 		// head. Stated here because the difference is invisible from either file.
 		if len(rs.Waiters) > 0 {
 			req := rs.Waiters[0]
+			rs.Waiters[0] = AcquireReq{}
 			rs.Waiters = rs.Waiters[1:]
 			p.replyAcquire(req, nil, dr.Err)
 		}
@@ -696,6 +697,7 @@ func (p *Pool) serveWaiters(conns []*ManagedConn, waiters []AcquireReq) []Acquir
 		mc.Active++
 		mc.LastUsed = time.Now()
 		req := waiters[0]
+		waiters[0] = AcquireReq{}
 		waiters = waiters[1:]
 		p.replyAcquire(req, mc, nil)
 	}
@@ -718,6 +720,7 @@ func (p *Pool) evict(conns []*ManagedConn, target *ManagedConn, reason CloseReas
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -736,6 +739,7 @@ func (p *Pool) EvictIdle(conns []*ManagedConn) []*ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -769,6 +773,7 @@ func (p *Pool) evictDead(conns []*ManagedConn) []*ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -802,6 +807,7 @@ func (p *Pool) evictDeadSilent(conns []*ManagedConn) []*ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -849,6 +855,7 @@ func pruneExpiredWaiters(ws []AcquireReq) []AcquireReq {
 			out = append(out, w)
 		}
 	}
+	clear(ws[len(out):])
 	return out
 }
 

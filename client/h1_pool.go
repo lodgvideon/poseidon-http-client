@@ -326,7 +326,7 @@ func (p *h1Pool) handleRelease(rs *h1RunState, msg h1ReleaseMsg) {
 // each have dialled for themselves. The cost scales with MaxConnsPerHost, which
 // for HTTP/1.1 IS the concurrency limit.
 func (p *h1Pool) ensureDialForWaiters(rs *h1RunState) {
-	if inDialBackoff(rs.lastDialErrAt, p.opts.DialBackoff) {
+	if len(rs.waiters) == 0 || inDialBackoff(rs.lastDialErrAt, p.opts.DialBackoff) {
 		return
 	}
 	// Waiters with no capacity already on the way to them. Conns the health sweep
@@ -425,6 +425,7 @@ func (p *h1Pool) handleDialDone(rs *h1RunState, dr h1DialResult) {
 		// invisible from either one.
 		if n := len(rs.waiters); n > h1CountReservedIdle(rs.conns) {
 			req := rs.waiters[n-1]
+			rs.waiters[n-1] = h1AcquireReq{}
 			rs.waiters = rs.waiters[:n-1]
 			p.replyAcquire(req, nil, dr.err)
 		}
@@ -590,6 +591,7 @@ func (p *h1Pool) serveWaiters(conns []*h1ManagedConn, waiters []h1AcquireReq) []
 		}
 		mc.active++
 		req := waiters[0]
+		waiters[0] = h1AcquireReq{}
 		waiters = waiters[1:]
 		p.replyAcquire(req, mc, nil)
 	}
@@ -612,6 +614,7 @@ func (p *h1Pool) evict(conns []*h1ManagedConn, target *h1ManagedConn, reason Clo
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -634,6 +637,7 @@ func (p *h1Pool) evictIdle(conns []*h1ManagedConn) []*h1ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -668,6 +672,7 @@ func (p *h1Pool) evictDead(conns []*h1ManagedConn) []*h1ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -835,6 +840,7 @@ func (p *h1Pool) evictDeadSilent(conns []*h1ManagedConn) []*h1ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -872,6 +878,7 @@ func h1PruneExpiredWaiters(ws []h1AcquireReq) []h1AcquireReq {
 			out = append(out, w)
 		}
 	}
+	clear(ws[len(out):])
 	return out
 }
 

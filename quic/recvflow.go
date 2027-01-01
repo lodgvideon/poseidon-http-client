@@ -32,9 +32,8 @@ func (c *Conn) onStreamConsumed(s *Stream, n uint64) {
 
 	// Per-stream: keep the advertised limit a full window ahead of what has
 	// been consumed on this stream — but stop once the receiving part is in Size
-	// Known or Reset Recvd (RFC 9000 §3.2, §13.3): the final size is settled, so no
-	// further data can arrive and more credit would buy the peer nothing. The
-	// connection-level grant below is unaffected; §4.1 accounting still runs.
+	// Known or Reset Recvd (RFC 9000 §3.2, §13.3): any missing bytes already
+	// fit within the granted limit. Connection-level accounting continues (§4.1).
 	if !s.recv.fin && !s.recvReset {
 		if want := s.recv.base + DefaultStreamRecvWindow; want >= s.recvMax+DefaultStreamRecvWindow/2 {
 			s.recvMax = want
@@ -97,8 +96,7 @@ func (c *Conn) regrantConnLimit(blockedAt uint64) {
 
 // regrantStreamLimit re-sends one stream's receive limit after the peer reported
 // itself blocked at blockedAt (RFC 9000 §19.13). Nothing is sent once the final
-// size is known, matching onStreamConsumed: no further data can arrive, so more
-// credit would buy the peer nothing.
+// size is known, matching onStreamConsumed.
 func (c *Conn) regrantStreamLimit(id, blockedAt uint64) {
 	if len(c.pendingCtrl) >= maxPendingCtrl {
 		return
@@ -118,9 +116,8 @@ func (c *Conn) regrantStreamLimit(id, blockedAt uint64) {
 // bookkeeping to tell.
 //
 // The set only holds streams that crossed a half-window of consumption, so a
-// connection full of small responses re-sends nothing. Entries stay until the
-// stream's final size is known: a re-grant can be lost too, and the next loss
-// episode is then the retry.
+// connection full of small responses re-sends nothing. A re-grant can be lost
+// too, so entries stay until maybeRetire observes a FIN or receive reset.
 func (c *Conn) regrantAfterLoss() {
 	if c.grantedConn && len(c.pendingCtrl) < maxPendingCtrl {
 		c.pendingCtrl = AppendMaxData(c.pendingCtrl, c.connRecvMax)
@@ -128,7 +125,7 @@ func (c *Conn) regrantAfterLoss() {
 	for id := range c.grantedStreams {
 		s := c.streams[id]
 		if s == nil || s.recv.fin || s.recvReset {
-			delete(c.grantedStreams, id) // nothing more can arrive; stop carrying it
+			delete(c.grantedStreams, id)
 			continue
 		}
 		if len(c.pendingCtrl) >= maxPendingCtrl {

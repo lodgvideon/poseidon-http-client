@@ -67,6 +67,80 @@ func queuedCtrl(t *testing.T, c *Conn) ctrlCollector {
 	return col
 }
 
+// On a loss-free connection there may never be a loss episode to prune grants.
+func TestAuditGrants(t *testing.T) {
+	const n = 512
+	c := &Conn{peer: TransportParams{InitialMaxStreamsBidi: n}, connRecvMax: DefaultConnRecvWindow}
+	h := &connFrameHandler{c: c}
+	data := make([]byte, DefaultStreamRecvWindow/2)
+	for range n {
+		s, err := c.OpenStream()
+		require.NoError(t, err)
+		s.finSent = true
+		require.NoError(t, h.OnStream(s.ID(), 0, false, data))
+		require.Len(t, s.Recv(), len(data))
+		require.Contains(t, c.grantedStreams, s.ID())
+		c.pendingCtrl = c.pendingCtrl[:0] // flushed
+		require.NoError(t, h.OnStream(s.ID(), uint64(len(data)), true, nil))
+	}
+	require.Empty(t, c.streams)
+	require.Zero(t, len(c.grantedStreams), "finished streams still tracked before any loss")
+}
+
+func TestRegrant_FinWithGapKeepsRoutingOnly(t *testing.T) {
+	c := &Conn{peer: TransportParams{InitialMaxStreamsBidi: 2}, connRecvMax: DefaultConnRecvWindow}
+	h := &connFrameHandler{c: c}
+	s, err := c.OpenStream()
+	require.NoError(t, err)
+	active, err := c.OpenStream()
+	require.NoError(t, err)
+	data := make([]byte, DefaultStreamRecvWindow)
+	for _, stream := range []*Stream{s, active} {
+		stream.finSent = true
+		require.NoError(t, h.OnStream(stream.ID(), 0, false, data))
+		require.Len(t, stream.Recv(), len(data))
+		require.Contains(t, c.grantedStreams, stream.ID())
+	}
+	c.pendingCtrl = c.pendingCtrl[:0]
+
+	require.NoError(t, h.OnStream(s.ID(), DefaultStreamRecvWindow+1, true, []byte("b")))
+	require.NotContains(t, c.grantedStreams, s.ID())
+	require.Same(t, s, c.streams[s.ID()])
+	require.False(t, s.Finished())
+
+	loseAPacket(t, c)
+	col := queuedCtrl(t, c)
+	assert.Equal(t, map[uint64]uint64{active.ID(): active.recvMax}, col.streamData)
+	assert.Equal(t, c.connRecvMax, col.data, "loss still repeats connection credit")
+
+	require.NoError(t, h.OnStream(s.ID(), DefaultStreamRecvWindow, false, []byte("a")))
+	assert.Equal(t, []byte("ab"), s.Recv())
+	assert.True(t, s.Finished())
+	assert.NotContains(t, c.streams, s.ID())
+}
+
+func TestRegrant_ReceiveResetWhileSendOpen(t *testing.T) {
+	t.Run("RESET_STREAM", func(t *testing.T) {
+		c, s, _ := grantedStream(t)
+		h := &connFrameHandler{c: c}
+		require.NoError(t, h.OnResetStream(s.ID(), 1, DefaultStreamRecvWindow))
+		assert.NotContains(t, c.grantedStreams, s.ID())
+		assert.Same(t, s, c.streams[s.ID()])
+	})
+	t.Run("StopSending", func(t *testing.T) {
+		c, s, _, _ := newResetTestConn(t)
+		c.connRecvMax = DefaultConnRecvWindow
+		h := &connFrameHandler{c: c}
+		require.NoError(t, h.OnStream(s.ID(), 0, false, make([]byte, DefaultStreamRecvWindow)))
+		require.Len(t, s.Recv(), int(DefaultStreamRecvWindow))
+		require.Contains(t, c.grantedStreams, s.ID())
+
+		require.NoError(t, s.StopSending(1))
+		assert.NotContains(t, c.grantedStreams, s.ID())
+		assert.Same(t, s, c.streams[s.ID()])
+	})
+}
+
 // TestRegrant_StreamDataBlockedResendsCurrentLimit is the deadlock gate: a peer
 // stuck at a stale limit says so, and must be told the current one.
 func TestRegrant_StreamDataBlockedResendsCurrentLimit(t *testing.T) {

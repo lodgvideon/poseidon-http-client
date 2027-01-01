@@ -38,6 +38,37 @@ func newRecvFCConn(t *testing.T) (*Conn, *Stream, *connFrameHandler) {
 	return c, s, &connFrameHandler{c: c}
 }
 
+// Fill each window behind a single gap. Spare capacity must stay proportional
+// to received bytes, and must fit within the window even on the last growth.
+func TestConn_RecvStream_GapGrowth(t *testing.T) {
+	c, s, h := newRecvFCConn(t)
+	for _, tc := range []struct {
+		name    string
+		r       *recvStream
+		limit   uint64
+		deliver func(uint64, []byte) error
+		past    error
+	}{
+		{"STREAM", &s.recv, DefaultStreamRecvWindow, func(off uint64, data []byte) error {
+			return h.OnStream(s.ID(), off, false, data)
+		}, ErrFlowControl},
+		{"CRYPTO", &c.cryptoRecv[h.space], maxCryptoBuffer, h.OnCrypto, ErrCryptoBufferExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const size = 1024
+			for off := uint64(size); off < tc.limit; off += size {
+				require.NoError(t, tc.deliver(off, patternAt(off, size)))
+				require.Len(t, tc.r.pending, 1)
+				data := tc.r.pending[0].data
+				require.LessOrEqual(t, cap(data), min(2*len(data), int(tc.limit)))
+			}
+			require.ErrorIs(t, tc.deliver(tc.limit, []byte("x")), tc.past)
+			require.NoError(t, tc.deliver(0, patternAt(0, size)))
+			require.Equal(t, patternAt(0, int(tc.limit)), tc.r.read())
+		})
+	}
+}
+
 // TestConn_RecvFlowControl_NoConsumeStopsAtWindow is the CONTROL for the
 // retention tests: a caller that never consumes must be stopped by receive flow
 // control at exactly DefaultStreamRecvWindow (RFC 9000 §4.1). If this fails, flow

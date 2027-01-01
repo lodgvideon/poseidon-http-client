@@ -159,6 +159,62 @@ func TestRecvStream_OverlappingGapsMerge(t *testing.T) {
 		"bytes = %q, want %q", r.bytes(), "ABCDEFGHIJ")
 }
 
+// Keep byte zero missing throughout. Distinct markers make the existing
+// first-arrival rule observable on overlaps between buffered ranges.
+func TestRecvStream_GapsMatchFirstArrival(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spans [][2]int // half-open intervals covering [1,17)
+	}{
+		{"bridges", [][2]int{{3, 5}, {11, 13}, {7, 9}, {4, 12}, {1, 17}}},
+		{"reverse", [][2]int{{13, 17}, {9, 13}, {5, 9}, {1, 5}}},
+		{"extensions", [][2]int{{1, 3}, {3, 6}, {2, 4}, {5, 9}, {6, 17}, {1, 17}}},
+		{"middle", [][2]int{{1, 3}, {15, 17}, {6, 8}, {11, 13}, {4, 14}, {3, 15}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r recvStream
+			var want, packet [17]byte
+			for i, span := range tc.spans {
+				lo, hi := span[0], span[1]
+				for j := lo; j < hi; j++ {
+					packet[j] = byte(i + 1)
+					if want[j] == 0 {
+						want[j] = packet[j]
+					}
+				}
+				require.NoError(t, r.receive(uint64(lo), packet[lo:hi], hi == len(want)))
+				clear(packet[:]) // packet memory is immediately reusable
+			}
+			require.Len(t, r.pending, 1)
+			for _, slot := range r.pending[1:cap(r.pending)] {
+				require.Nil(t, slot.data, "a merged range still holds its old buffer")
+			}
+			require.NoError(t, r.receive(0, want[:1], false))
+			require.True(t, r.complete())
+			require.Equal(t, want[:], r.read())
+		})
+	}
+}
+
+func TestConn_RecvStream_AbsorbReleasesBuffers(t *testing.T) {
+	_, s, h := newRecvFCConn(t)
+	require.NoError(t, h.OnStream(s.ID(), 0, false, []byte("head")))
+	held := s.Recv()
+	require.NoError(t, h.OnStream(s.ID(), 5, false, []byte("b")))
+	require.NoError(t, h.OnStream(s.ID(), 7, true, []byte("de")))
+	slots := s.recv.pending
+	require.Len(t, slots, 2)
+
+	// The prefix covers one range completely and the next only in part.
+	require.NoError(t, h.OnStream(s.ID(), 4, false, []byte("abcd")))
+	require.Equal(t, []byte("head"), held)
+	require.Equal(t, []byte("abcde"), s.Recv())
+	require.Empty(t, s.recv.pending)
+	for _, slot := range slots {
+		require.Nil(t, slot.data, "an absorbed range still holds its buffer")
+	}
+}
+
 func TestConn_OnStream_DeliversToOpenStream(t *testing.T) {
 	c := &Conn{peer: TransportParams{InitialMaxStreamsBidi: 4}}
 	s, err := c.OpenStream() // stream 0

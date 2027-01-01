@@ -305,6 +305,7 @@ func (p *h3Pool) handleDialDone(rs *h3RunState, dr h3DialResult) {
 		rs.lastDialErrAt = time.Now()
 		if len(rs.waiters) > 0 {
 			req := rs.waiters[0]
+			rs.waiters[0] = h3AcquireReq{}
 			rs.waiters = rs.waiters[1:]
 			p.replyAcquire(req, nil, dr.err)
 		}
@@ -514,6 +515,7 @@ func (p *h3Pool) serveWaiters(conns []*h3ManagedConn, waiters []h3AcquireReq) []
 		mc.active++
 		mc.lastUsed = time.Now()
 		req := waiters[0]
+		waiters[0] = h3AcquireReq{}
 		waiters = waiters[1:]
 		p.replyAcquire(req, mc, nil)
 	}
@@ -536,6 +538,7 @@ func (p *h3Pool) evict(conns []*h3ManagedConn, target *h3ManagedConn, reason Clo
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -554,6 +557,7 @@ func (p *h3Pool) evictIdle(conns []*h3ManagedConn) []*h3ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -571,6 +575,7 @@ func (p *h3Pool) evictDead(conns []*h3ManagedConn) []*h3ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -592,6 +597,7 @@ func (p *h3Pool) evictDeadSilent(conns []*h3ManagedConn) []*h3ManagedConn {
 		}
 		out = append(out, mc)
 	}
+	clear(conns[len(out):])
 	return out
 }
 
@@ -734,6 +740,7 @@ func h3PruneExpiredWaiters(ws []h3AcquireReq) []h3AcquireReq {
 			out = append(out, w)
 		}
 	}
+	clear(ws[len(out):])
 	return out
 }
 
