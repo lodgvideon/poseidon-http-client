@@ -1,5 +1,6 @@
 ---
 title: poseidon-http-client
+description: Клиент для нагрузочного тестирования на Go с собственной реализацией HTTP/1.1, HTTP/2 и HTTP/3.
 type: docs
 ---
 

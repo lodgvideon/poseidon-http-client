@@ -1,0 +1,23 @@
+.book-brand {
+  font-size: 1.125rem;
+
+  a {
+    flex-direction: column;
+    gap: .25rem;
+  }
+
+  img {
+    width: auto;
+    height: clamp(6rem, 26vh, 13rem);
+  }
+}
+
+// The theme hides the sidebar on small screens.
+.book-kind-home .book-header::after {
+  content: "";
+  display: block;
+  width: 14rem;
+  height: 14rem;
+  margin: 1rem auto 0;
+  background: url("poseidon.png") center / contain no-repeat;
+}

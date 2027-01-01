@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="{{ .Page.Language.Lang }}">
+<head>
+  <meta charset="utf-8">
+  <title>{{ .Page.Title }}</title>
+  <link rel="canonical" href="{{ .Permalink }}">
+  {{/* The site's root redirects to /en/. Link previews may only read this page. */}}
+  {{ partial "docs/html-head-favicon" .Page }}
+  {{ partial "opengraph.html" .Page }}
+  {{ partial "docs/inject/head" .Page }}
+  <meta http-equiv="refresh" content="0; url={{ .Permalink }}">
+</head>
+</html>

@@ -1,5 +1,6 @@
 ---
 title: poseidon-http-client
+description: 面向负载测试的 Go 客户端，从零实现了 HTTP/1.1、HTTP/2 和 HTTP/3。
 type: docs
 ---
 
